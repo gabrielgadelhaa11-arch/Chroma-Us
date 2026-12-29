@@ -6,8 +6,7 @@ using UnityEngine;
 
 namespace ChromaUs;
 
-[BepInPlugin("br.chromaus", "ChromaUs", "1.0.0")]
-[BepInProcess("Among Us.exe")]
+[BepInPlugin("br.chromaus", "ChromaUs", "1.1.0")]
 public class Plugin : BasePlugin
 {
     public override void Load() => AddComponent<Chroma>();
@@ -17,106 +16,90 @@ public class Chroma : MonoBehaviour
 {
     public Chroma(IntPtr ptr) : base(ptr) { }
 
-    bool green, noHud, noClip, solo;
-    float size = 1f;
+    // ajuste aqui se quiser mudar o lugar da entrada
+    static readonly Vector2 Entrada = new(9.3f, -13.5f);
+    static readonly Vector2 Saida = new(9.3f, -12.0f);
+    static readonly Vector2 SalaVerde = new(100f, 100f);
 
+    bool dentro;
+    float size = 1f;
+    Vector3 baseScale;
     Camera cam;
     CameraClearFlags oldFlags;
     Color oldColor;
     int oldMask;
-    Vector3 baseScale;
-    PlayerControl scaled;
-    readonly List<Camera> hiddenCams = new();
+    readonly Dictionary<Camera, int> hud = new();
 
     void LateUpdate()
     {
         var me = PlayerControl.LocalPlayer;
-        // só funciona no Freeplay (treino), de propósito
-        if (!me || !AmongUsClient.Instance || AmongUsClient.Instance.NetworkMode != NetworkModes.FreePlay)
+        if (!me || !AmongUsClient.Instance || !ShipStatus.Instance ||
+            AmongUsClient.Instance.NetworkMode != NetworkModes.FreePlay ||
+            ShipStatus.Instance.Type != ShipStatus.MapType.Ship)
         {
-            Restore();
+            dentro = false;
+            cam = null;
+            hud.Clear();
             return;
         }
 
-        if (Input.GetKeyDown(KeyCode.F1)) green = !green;
-        if (Input.GetKeyDown(KeyCode.F2)) noHud = !noHud;
-        if (Input.GetKeyDown(KeyCode.F3)) noClip = !noClip;
-        if (Input.GetKeyDown(KeyCode.F4)) { solo = !solo; if (!solo) ShowOthers(true); }
-        if (Input.GetKeyDown(KeyCode.Equals) || Input.GetKeyDown(KeyCode.KeypadPlus)) size = Mathf.Min(size + 0.25f, 6f);
-        if (Input.GetKeyDown(KeyCode.Minus) || Input.GetKeyDown(KeyCode.KeypadMinus)) size = Mathf.Max(size - 0.25f, 0.5f);
-        if (Input.GetKeyDown(KeyCode.Alpha0)) size = 1f;
+        if (!dentro)
+        {
+            if (Vector2.Distance(me.GetTruePosition(), Entrada) < 0.6f) Entrar(me);
+            return;
+        }
 
-        if (scaled != me) { scaled = me; baseScale = me.transform.localScale; }
+        // toque no alto da tela: esquerda diminui, meio sai, direita aumenta
+        if (Input.GetMouseButtonDown(0))
+        {
+            float x = Input.mousePosition.x / Screen.width;
+            float y = Input.mousePosition.y / Screen.height;
+            if (y > 0.75f && x > 0.25f && x < 0.75f)
+            {
+                if (x < 0.42f) size = Mathf.Max(size - 0.5f, 1f);
+                else if (x > 0.58f) size = Mathf.Min(size + 0.5f, 6f);
+                else { Sair(me); return; }
+            }
+        }
+
         me.transform.localScale = new Vector3(baseScale.x * size, baseScale.y * size, baseScale.z);
 
-        if (me.Collider) me.Collider.enabled = !noClip;
-        if (solo) ShowOthers(false);
+        cam.clearFlags = CameraClearFlags.SolidColor;
+        cam.backgroundColor = new Color(0f, 1f, 0f, 1f);
+        cam.cullingMask = LayerMask.GetMask("Players", "Ghost");
 
-        ApplyGreen();
-        ApplyHud();
-    }
-
-    void ApplyGreen()
-    {
-        if (green)
+        // esconde a interface sem desligar (o joystick continua funcionando)
+        foreach (var c in Camera.allCameras)
         {
-            if (!cam)
-            {
-                cam = Camera.main;
-                if (!cam) return;
-                oldFlags = cam.clearFlags;
-                oldColor = cam.backgroundColor;
-                oldMask = cam.cullingMask;
-            }
-            cam.clearFlags = CameraClearFlags.SolidColor;
-            cam.backgroundColor = new Color(0f, 1f, 0f, 1f);
-            // desenha só os bonecos: mapa, sombras e tarefas somem
-            cam.cullingMask = LayerMask.GetMask("Players", "Ghost");
-        }
-        else if (cam)
-        {
-            cam.clearFlags = oldFlags;
-            cam.backgroundColor = oldColor;
-            cam.cullingMask = oldMask;
-            cam = null;
+            if (c == cam) continue;
+            if (!hud.ContainsKey(c)) hud[c] = c.cullingMask;
+            c.cullingMask = 0;
         }
     }
 
-    void ApplyHud()
+    void Entrar(PlayerControl me)
     {
-        if (noHud)
-        {
-            foreach (var c in Camera.allCameras)
-            {
-                if (c == Camera.main) continue;
-                c.enabled = false;
-                hiddenCams.Add(c);
-            }
-        }
-        else if (hiddenCams.Count > 0)
-        {
-            foreach (var c in hiddenCams) if (c) c.enabled = true;
-            hiddenCams.Clear();
-        }
+        cam = Camera.main;
+        if (!cam) return;
+        oldFlags = cam.clearFlags;
+        oldColor = cam.backgroundColor;
+        oldMask = cam.cullingMask;
+        baseScale = me.transform.localScale;
+        size = 2f;
+        dentro = true;
+        me.NetTransform.SnapTo(SalaVerde);
     }
 
-    void ShowOthers(bool show)
+    void Sair(PlayerControl me)
     {
-        var all = PlayerControl.AllPlayerControls;
-        for (var i = 0; i < all.Count; i++)
-        {
-            var p = all[i];
-            if (p && p != PlayerControl.LocalPlayer) p.Visible = show;
-        }
-    }
-
-    // saiu do Freeplay: zera tudo
-    void Restore()
-    {
-        green = noHud = noClip = solo = false;
-        size = 1f;
-        scaled = null;
-        ApplyGreen();
-        ApplyHud();
+        dentro = false;
+        me.transform.localScale = baseScale;
+        cam.clearFlags = oldFlags;
+        cam.backgroundColor = oldColor;
+        cam.cullingMask = oldMask;
+        foreach (var item in hud)
+            if (item.Key) item.Key.cullingMask = item.Value;
+        hud.Clear();
+        me.NetTransform.SnapTo(Saida);
     }
 }
